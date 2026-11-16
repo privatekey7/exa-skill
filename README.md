@@ -101,3 +101,8 @@ EXA_KEY_3=...
 
 MIT. Методички в `references/` — из [exa-labs/exa-mcp-server](https://github.com/exa-labs/exa-mcp-server),
 MIT, © Exa Labs.
+
+## Автор
+
+Канал в Telegram: [@privatekey_ai](https://t.me/privatekey_ai) — Claude Code, ИИ-агенты и новые нейросети на практике.
+Вопросы и предложения — в [чате канала](https://t.me/privatekey_ai_chat).
