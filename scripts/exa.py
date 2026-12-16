@@ -34,6 +34,7 @@ import urllib.error
 import urllib.request
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent  # папка скилла
@@ -319,9 +320,54 @@ def cmd_agent(a: argparse.Namespace) -> None:
     print_run(run, key)
 
 
+MONTHLY_GRANT = 10.0  # Starter: 1-го числа баланс снова $10. Разовый бонус не считаем — условия меняются.
+
+
 def check(key: Key) -> int:
-    status, _ = http("POST", "/search", key, {"query": "exa api", "numResults": 1, "type": "instant"})
+    """Один дешёвый поиск. Его цену пишем в журнал с меткой status: кредиты он тратит,
+    а отчёт эксперимента помеченные строки пропускает."""
+    status, data = http("POST", "/search", key, {"query": "exa api", "numResults": 1, "type": "instant"})
+    total = (data.get("costDollars") or {}).get("total")
+    if status == 200 and isinstance(total, (int, float)):
+        journal({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "cmd": "status", "key": key.name,
+                 "cost": total, "tag": "status"})
     return status
+
+
+def month_spend(path: Path, today: date) -> dict[str, float]:
+    """Сколько каждый ключ потратил с 1-го числа текущего месяца — по журналу вызовов.
+    Остаток Exa по обычному ключу не отдаёт (только сервисному ключу Team Management API)."""
+    month = today.strftime("%Y-%m")
+    spent: dict[str, float] = {}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return spent
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        cost, key = r.get("cost"), r.get("key")
+        if key and isinstance(cost, (int, float)) and str(r.get("ts", "")).startswith(month):
+            spent[key] = spent.get(key, 0.0) + cost
+    return spent
+
+
+def next_reset(today: date) -> date:
+    """Бесплатный баланс Starter снова становится $10 первого числа каждого месяца."""
+    return date(today.year + today.month // 12, today.month % 12 + 1, 1)
+
+
+def balance_text(code: int, spent: float | None) -> str:
+    """Остаток месячных $10. Ключ, который потратил больше и всё ещё работает, живёт на бонусе.
+    spent=None — журнал выключен: расход неизвестен, остаток не выдумываем."""
+    if code == 402:
+        return "$0.00"
+    if spent is None:
+        return "?"
+    left = MONTHLY_GRANT - spent
+    return f"${left:.2f}" if left > 0 else "$0.00 + бонус"
 
 
 def cmd_status(_: argparse.Namespace) -> None:
@@ -330,15 +376,25 @@ def cmd_status(_: argparse.Namespace) -> None:
         print(f"Ключей нет. Добавь: python exa.py add  (файл {ENV_FILE})")
         return
     dead = load_state()["dead"]
+    today = date.today()
+    counted = journal_on()
+    spent = month_spend(USAGE_FILE, today) if counted else {}
+    reset = next_reset(today).strftime("%d.%m")
     print(f"Файл ключей: {ENV_FILE}")
+    if counted:
+        print(f"Остаток из ${MONTHLY_GRANT:.0f} в месяц: минус расход с 01.{today:%m} по журналу. "
+              f"Снова ${MONTHLY_GRANT:.0f} — {reset}.")
+    else:
+        print(f"Остаток не считаю: журнал выключен. Включить: создать {USAGE_FILE}")
     for k in keys:
         code = check(k)
-        verdict = {200: "работает", 401: "неверный/отозван", 402: "нет баланса",
+        verdict = {200: "работает", 401: "неверный/отозван", 402: f"нет баланса до {reset}",
                    429: "лимит запросов"}.get(code, f"HTTP {code}")
         note = ""
         if k.name in dead:
             note = f", был отложен до {time.strftime('%d.%m %H:%M', time.localtime(dead[k.name]['until']))}"
-        print(f"  {k.name:<12} {k.value[:4]}…  {verdict}{note}")
+        money = balance_text(code, spent.get(k.name, 0.0) if counted else None)
+        print(f"  {k.name:<6} {k.value[:4]}…  {money:<14} {verdict}{note}")
         if code == 200 and k.name in dead:
             update_state(lambda s, n=k.name: s["dead"].pop(n, None))
 
@@ -439,7 +495,15 @@ def record_usage(args: argparse.Namespace, seconds: float, error: str | None) ->
         # EXA_USAGE_TAG=bench помечает вызовы бенчмарка: report.py не смешивает их с работой.
         "tag": os.environ.get("EXA_USAGE_TAG") or None,
     }
-    if "EXA_USAGE_FILE" in os.environ or USAGE_FILE.exists():  # журнал только по согласию
+    journal(row)
+
+
+def journal_on() -> bool:
+    return "EXA_USAGE_FILE" in os.environ or USAGE_FILE.exists()  # журнал только по согласию
+
+
+def journal(row: dict) -> None:
+    if journal_on():
         append_line(USAGE_FILE, json.dumps(row, ensure_ascii=False))
 
 
